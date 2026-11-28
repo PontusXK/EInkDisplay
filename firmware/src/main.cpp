@@ -112,14 +112,17 @@ static void panelPower(bool on) {
   gpio_hold_dis((gpio_num_t)PIN_PWR_EN);
   pinMode(PIN_PWR_EN, OUTPUT);
   digitalWrite(PIN_PWR_EN, on ? HIGH : LOW);
-  if (on) delay(10);
+  if (on) delay(100);  // dá tempo da alimentação da tela estabilizar
 }
 
 static void displayBegin() {
   panelPower(true);
   SPI.begin(PIN_EPD_SCK, -1, PIN_EPD_MOSI, PIN_EPD_CS);
   // initial=false: não limpa a tela ao iniciar, nós mesmos escrevemos as duas memórias
-  display.init(115200, false, 2, false);
+  // Pulso de reset de 20 ms e 150 ms de espera, os mesmos tempos da biblioteca oficial da Seeed
+  display.init(115200, false, 20, false);
+  delay(150);
+  dbg("tela: BUSY=%d (1 = pronta)", digitalRead(PIN_EPD_BUSY));
 }
 
 static void displayEnd() {
