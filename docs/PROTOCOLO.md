@@ -18,7 +18,7 @@ A placa acorda, faz **uma** requisição e volta a dormir.
 
 ## Resposta
 
-**204**: nada mudou. Cabeçalhos `X-Sleep` (segundos até a próxima consulta, 60 a 3600) e talvez `X-OTA` (URL de firmware novo).
+**204**: nada mudou. Cabeçalhos `X-Sleep` (segundos até a próxima consulta, 60 a 3600) e talvez `X-OTA` (URL de firmware novo; o firmware atual ignora, OTA está desligado).
 
 **200**: cabeçalhos `X-Sleep`, `X-Frame` (id da tela nova; a placa devolve na próxima vez), `X-OTA` opcional,
 e o corpo **V1**:

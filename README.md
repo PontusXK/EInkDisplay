@@ -13,8 +13,11 @@ e a página para gravá-lo pelo navegador. O servidor fica em [EInkServer](https
 4. A tela pede para conectar no Wi-Fi **Painel-eink** pelo celular e preencher: Wi-Fi da casa,
    endereço do servidor (ex.: `https://einkserver.onrender.com`) e o `DEVICE_TOKEN`.
 
-Depois disso, as novas versões chegam pelo Wi-Fi se o servidor tiver
-`FIRMWARE_BASE_URL=https://pontusxk.github.io/EInkDisplay`.
+A rede de configuração tem senha: ela aparece na tela e é diferente em cada placa.
+Se ninguém configurar em 10 min, a placa dorme até você apertar um botão.
+
+**Atualização pelo Wi-Fi (OTA) está desligada** por segurança: a conexão ainda não confere o
+certificado do servidor. Novas versões: grave de novo pela página acima, pelo USB.
 
 ## O que o firmware faz
 
@@ -40,3 +43,11 @@ A ordem física dos botões ainda precisa ser conferida na placa.
 ## Pinos (da definição oficial da placa no CircuitPython)
 
 SCK 7, MOSI 9, CS 44, DC 10, RST 38, BUSY 4, alimentação da tela 43, bateria 1 (÷2, habilita no 6), LED 21.
+
+## Licença e componentes de terceiros
+
+O firmware usa a biblioteca [GxEPD2](https://github.com/ZinggJM/GxEPD2) (GPL-3.0), então o firmware
+inteiro é distribuído sob **GPL-3.0** ([LICENSE](LICENSE)); o código-fonte é este repositório.
+Também usa [WiFiManager](https://github.com/tzapu/WiFiManager) (MIT), o núcleo Arduino para ESP32
+da Espressif (LGPL-2.1/Apache-2.0) e, na página de gravação, [ESP Web Tools](https://github.com/esphome/esp-web-tools) (Apache-2.0).
+Este projeto não usa nenhum serviço, firmware ou marca do TRMNL; o nome aparece só para identificar o kit.

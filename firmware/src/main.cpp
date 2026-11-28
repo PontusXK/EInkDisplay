@@ -166,12 +166,19 @@ static void loadConfig() {
   prefs.end();
 }
 
+static void deepSleep(uint32_t seconds);
+
 static void runConfigPortal() {
+  // Senha da rede de configuração: diferente em cada placa (vem do MAC) e só aparece na tela,
+  // então só quem está olhando a placa consegue configurar.
+  char apPass[9];
+  snprintf(apPass, sizeof(apPass), "%08lx", (unsigned long)(ESP.getEfuseMac() >> 16));
   showMessage("Configurar o painel",
-              "1. No celular, conecte na rede Wi-Fi \"Painel-eink\".\n"
+              String("1. No celular, conecte na rede Wi-Fi \"Painel-eink\"\n"
+                     "   senha: ") + apPass + "\n"
               "2. Abra a pagina que aparecer (ou 192.168.4.1).\n"
               "3. Escolha seu Wi-Fi e preencha o endereco do servidor\n"
-              "   (ex.: https://painel-eink.onrender.com) e o token.\n"
+              "   (ex.: https://einkserver.onrender.com) e o token.\n"
               "Para voltar aqui depois: segure um botao por 5 s.");
   WiFiManager wm;
   WiFiManagerParameter pServer("server", "Endereco do servidor", serverUrl.c_str(), 120);
@@ -180,7 +187,7 @@ static void runConfigPortal() {
   wm.addParameter(&pToken);
   wm.setConfigPortalTimeout(600);
   wm.setBreakAfterConfig(true);
-  bool ok = wm.startConfigPortal("Painel-eink");
+  bool ok = wm.startConfigPortal("Painel-eink", apPass);
   String s = pServer.getValue();
   s.trim();
   while (s.endsWith("/")) s.remove(s.length() - 1);
@@ -191,6 +198,11 @@ static void runConfigPortal() {
     prefs.end();
   }
   dbg("portal terminou ok=%d server=%s", ok, s.c_str());
+  if (!s.length() && serverUrl.isEmpty()) {
+    // Ninguém configurou em 10 min: dorme até apertarem um botão, sem gastar bateria com o Wi-Fi ligado
+    showMessage("Configuracao nao concluida", "Aperte qualquer botao para tentar de novo.");
+    deepSleep(0);
+  }
   ESP.restart();
 }
 
@@ -222,6 +234,7 @@ static size_t readExactly(Stream* s, uint8_t* buf, size_t len, uint32_t timeoutM
   return got;
 }
 
+// seconds = 0: só acorda por botão
 static void deepSleep(uint32_t seconds) {
   dbg("dormindo %lu s", seconds);
   rtcSinceFull += seconds + millis() / 1000;
@@ -240,7 +253,7 @@ static void deepSleep(uint32_t seconds) {
   }
   esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
   esp_sleep_enable_ext1_wakeup(mask, ESP_EXT1_WAKEUP_ANY_LOW);
-  esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
+  if (seconds) esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000ULL);
   Serial.flush();
   esp_deep_sleep_start();
 }
@@ -410,6 +423,10 @@ static uint32_t cycle(int btn) {
 
   free(screen);
 
+#ifdef ENABLE_OTA
+  // Atualização pelo Wi-Fi DESLIGADA por padrão: a conexão ainda não valida o certificado
+  // do servidor, então alguém na mesma rede poderia mandar um firmware falso. Gravar pelo
+  // USB (página do GitHub Pages) é o caminho seguro até isso ser resolvido.
   if (ota.length() && rtcOtaFails < 3) {
     dbg("atualizando firmware: %s", ota.c_str());
     WiFiClientSecure otaClient;
@@ -422,6 +439,9 @@ static uint32_t cycle(int btn) {
       dbg("OTA falhou: %s", httpUpdate.getLastErrorString().c_str());
     }
   }
+#else
+  (void)ota;
+#endif
   return sleepS;
 }
 

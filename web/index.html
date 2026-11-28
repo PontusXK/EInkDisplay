@@ -28,7 +28,7 @@
       <li>Ligue a placa no computador pelo cabo USB-C (cabo de dados, não só de carga).</li>
       <li>Clique no botão abaixo e escolha a porta que aparecer (algo como “USB JTAG/serial” ou “ESP32-S3”).</li>
       <li>Se não aparecer porta nenhuma: segure o botão <b>BOOT</b> da XIAO, aperte e solte <b>RESET</b>, solte BOOT e tente de novo.</li>
-      <li>Depois de gravar, aperte RESET. A tela vai mostrar como conectar no Wi-Fi “Painel-eink” para configurar.</li>
+      <li>Depois de gravar, aperte RESET. A tela vai mostrar o nome e a senha da rede Wi-Fi “Painel-eink” para configurar pelo celular.</li>
     </ol>
     <esp-web-install-button manifest="manifest.json">
       <button slot="activate">Gravar no painel</button>
@@ -37,7 +37,7 @@
     </esp-web-install-button>
   </div>
 
-  <p class="muted">Depois da primeira gravação, as próximas versões chegam sozinhas pelo Wi-Fi (se o servidor tiver <code>FIRMWARE_BASE_URL</code> configurado).</p>
+  <p class="muted">Para atualizar, grave de novo por esta página. Firmware sob GPL-3.0, código em <a href="https://github.com/PontusXK/EInkDisplay">github.com/PontusXK/EInkDisplay</a>.</p>
 </main>
 <script>
   fetch("version.json").then(r => r.json()).then(v => document.getElementById("ver").textContent = v.version).catch(() => {});
