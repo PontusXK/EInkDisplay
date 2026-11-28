@@ -68,6 +68,30 @@ class Panel : public GxEPD2_750_GDEY075T7 {
     _using_partial_mode = false;  // a próxima parcial reconfigura tudo
     _initial_refresh = false;
   }
+  // Parcial só dentro de uma janela (comandos 0x91/0x90/0x92 do controlador, como no exemplo
+  // do fabricante): os pixels fora do retângulo não recebem nenhum pulso. Mesma forma de onda
+  // OTP da parcial normal; a biblioteca deixa isso desligado por padrão (usePartialUpdateWindow).
+  // Chamar depois de writeImagePart (que já deixa o controlador no modo parcial e ligado).
+  // x e w múltiplos de 8, retângulo dentro da tela.
+  void refreshWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    if (!_using_partial_mode || !_power_is_on) return refresh(int16_t(x), int16_t(y), int16_t(w), int16_t(h));
+    uint16_t xe = (x + w - 1) | 7, ye = y + h - 1;
+    x &= 0xFFF8;
+    _writeCommand(0x91);  // partial in
+    _writeCommand(0x90);  // janela: x, x final, y, y final
+    _writeData(x >> 8);
+    _writeData(x & 0xFF);
+    _writeData(xe >> 8);
+    _writeData(xe & 0xFF);
+    _writeData(y >> 8);
+    _writeData(y & 0xFF);
+    _writeData(ye >> 8);
+    _writeData(ye & 0xFF);
+    _writeData(0x01);
+    _writeCommand(0x12);  // display refresh
+    _waitWhileBusy("parcial janela", partial_refresh_time);
+    _writeCommand(0x92);  // partial out
+  }
 };
 
 // O buffer de 48 KB do GxEPD2 só é usado para as telas de aviso (configuração/erro).
@@ -358,7 +382,8 @@ static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev) {
 }
 
 // ---------- Animação local (teste de atualizações parciais) ----------
-// O servidor pede com o cabeçalho X-Anim: "bolinha,segundos,intervalo_ms,total_a_cada".
+// O servidor pede com o cabeçalho X-Anim: "bolinha,segundos,intervalo_ms,total_a_cada[,janela]".
+// janela=1: a parcial só atinge o retângulo da bolinha; 0: o controlador passa pela tela toda.
 // A placa anima sozinha (sem rede) por alguns segundos e mede quanto cada quadro leva.
 
 static void drawDisc(uint8_t* buf, int cx, int cy, int r, bool white) {
@@ -374,8 +399,8 @@ static void drawDisc(uint8_t* buf, int cx, int cy, int r, bool white) {
 
 static void runAnimation(const String& spec, uint8_t* screen) {
   char kind[16] = "";
-  unsigned seconds = 0, intervalMs = 500, fullEvery = 10;
-  sscanf(spec.c_str(), "%15[^,],%u,%u,%u", kind, &seconds, &intervalMs, &fullEvery);
+  unsigned seconds = 0, intervalMs = 500, fullEvery = 10, window = 0;
+  sscanf(spec.c_str(), "%15[^,],%u,%u,%u,%u", kind, &seconds, &intervalMs, &fullEvery, &window);
   if (strcmp(kind, "bolinha") != 0 || seconds == 0) return;
   seconds = min(seconds, 120u);  // nunca mais que 2 min seguidos
   if (fullEvery < 1) fullEvery = 1;
@@ -424,11 +449,12 @@ static void runAnimation(const String& spec, uint8_t* screen) {
       partials = 0;
     } else {
       display.epd2.writeImagePart(screen, x0, y0, W, H, x0, y0, x1 - x0, y1 - y0);
-      display.epd2.refresh(x0, y0, x1 - x0, y1 - y0);
+      if (window) display.epd2.refreshWindow(x0, y0, x1 - x0, y1 - y0);
+      else display.epd2.refresh(x0, y0, x1 - x0, y1 - y0);
       partials++;
     }
     uint32_t dt = millis() - t0;
-    dbg("quadro %u: %s em %lu ms", frame++, full ? "TOTAL" : "parcial", dt);
+    dbg("quadro %u: %s em %lu ms", frame++, full ? "TOTAL" : (window ? "parcial (janela)" : "parcial (tela toda)"), dt);
     if (dt < intervalMs) delay(intervalMs - dt);
     px = cx;
     py = cy;
