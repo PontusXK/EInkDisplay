@@ -1,6 +1,7 @@
 // Firmware do painel e-ink (TRMNL 7.5" OG DIY Kit: XIAO ESP32-S3 Plus + driver board + painel 800x480 UC8179).
 //
 // Ciclo: acorda -> Wi-Fi -> GET {servidor}/api/display -> desenha (completa ou parcial) -> dorme.
+// Sessão (pedida pelo celular, ou com USB): fica acordada consultando a cada ~0,5 s até o servidor encerrar.
 // A placa não decide nada sobre o conteúdo: o servidor manda a tela pronta (ver docs/PROTOCOLO.md).
 //
 // NÃO TESTADO EM HARDWARE ainda. Pinos tirados da definição da placa no CircuitPython
@@ -21,6 +22,7 @@
 #include <esp_sleep.h>
 #include <driver/rtc_io.h>
 #include <driver/gpio.h>
+#include <soc/usb_serial_jtag_struct.h>
 
 // Versão gravada pelo GitHub Actions (variável FW_VERSION); compilado à mão vira "dev"
 #ifndef FW_VERSION
@@ -71,6 +73,12 @@ class Panel : public GxEPD2_750_GDEY075T7 {
   // Parcial só dentro de uma janela (comandos 0x91/0x90/0x92 do controlador, como no exemplo
   // do fabricante): os pixels fora do retângulo não recebem nenhum pulso. Mesma forma de onda
   // OTP da parcial normal; a biblioteca deixa isso desligado por padrão (usePartialUpdateWindow).
+  // Desliga as tensões do painel entre atualizações (a memória do controlador continua);
+  // a próxima escrita reconfigura o modo parcial e religa.
+  void powerOffKeepRam() {
+    powerOff();
+    _using_partial_mode = false;
+  }
   // Chamar depois de writeImagePart (que já deixa o controlador no modo parcial e ligado).
   // x e w múltiplos de 8, retângulo dentro da tela.
   void refreshWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
@@ -106,7 +114,17 @@ RTC_DATA_ATTR char rtcFrame[24] = "";   // id da tela que está aparecendo
 RTC_DATA_ATTR uint16_t rtcPartials = 0;  // parciais desde a última completa
 RTC_DATA_ATTR uint8_t rtcFails = 0;      // falhas seguidas de rede
 RTC_DATA_ATTR uint8_t rtcOtaFails = 0;
-RTC_DATA_ATTR uint32_t rtcSinceFull = 0;  // segundos (aprox.) desde a última total
+RTC_DATA_ATTR uint32_t rtcSinceFull = 0;  // segundos (aprox.) desde a última total, até o início deste ciclo
+static uint32_t fullBaseMs = 0;            // millis() de quando rtcSinceFull foi zerado neste ciclo
+
+static void markFull() {
+  rtcPartials = 0;
+  rtcSinceFull = 0;
+  fullBaseMs = millis();
+}
+static uint32_t sinceFullNow() {
+  return rtcSinceFull + (millis() - fullBaseMs) / 1000;
+}
 
 Preferences prefs;
 String serverUrl, deviceToken;
@@ -139,7 +157,12 @@ static void panelPower(bool on) {
   if (on) delay(100);  // dá tempo da alimentação da tela estabilizar
 }
 
+static bool displayOn = false;  // controlador acordado (entre displayBegin e displayEnd)
+static bool ctlSync = false;    // memória do controlador ("antes" e "depois") == screen
+
 static void displayBegin() {
+  displayOn = true;
+  ctlSync = false;
   panelPower(true);
   SPI.begin(PIN_EPD_SCK, -1, PIN_EPD_MOSI, PIN_EPD_CS);
   // initial=false: não limpa a tela ao iniciar, nós mesmos escrevemos as duas memórias
@@ -150,7 +173,9 @@ static void displayBegin() {
 }
 
 static void displayEnd() {
-  display.hibernate();
+  display.hibernate();  // dormir apaga a memória do controlador
+  displayOn = false;
+  ctlSync = false;
 }
 
 // Tela de aviso desenhada na própria placa (usada sem servidor)
@@ -181,8 +206,7 @@ static void showMessage(const char* title, const String& body) {
   } while (display.nextPage());
   displayEnd();
   rtcFrame[0] = 0;  // a tela não é mais a que o servidor conhece
-  rtcPartials = 0;
-  rtcSinceFull = 0;
+  markFull();
 }
 
 // ---------- Configuração (portal Wi-Fi) ----------
@@ -264,7 +288,7 @@ static size_t readExactly(Stream* s, uint8_t* buf, size_t len, uint32_t timeoutM
 // seconds = 0: só acorda por botão
 static void deepSleep(uint32_t seconds) {
   dbg("dormindo %lu s", seconds);
-  rtcSinceFull += seconds + millis() / 1000;
+  rtcSinceFull = sinceFullNow() + seconds;
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   // Painel desligado durante o sono (a imagem continua na tela)
@@ -336,11 +360,13 @@ static void saveScreen(const uint8_t* buf) {
 // 14 bytes: "EI", versão=1, flags (bit0 = total), bpp=1, reservado,
 //           x0, y0, x1, y1 (uint16 little-endian; x0/x1 múltiplos de 8; x1/y1 exclusivos)
 // depois: pixels do retângulo, 1 bit por pixel, 1 = branco.
-static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev) {
+// keep = true (sessão): o controlador continua acordado e a tela só é salva na flash no fim.
+static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev, bool keep) {
   uint8_t h[14];
   if (readExactly(s, h, sizeof(h), 20000) != sizeof(h)) return false;
   uint16_t x0 = h[6] | h[7] << 8, y0 = h[8] | h[9] << 8, x1 = h[10] | h[11] << 8, y1 = h[12] | h[13] << 8;
   bool full = h[3] & 1;
+  bool window = h[3] & 2;  // parcial só dentro do retângulo
   uint8_t bpp = h[4];
   if (h[0] != 'E' || h[1] != 'I' || h[2] != 1 || bpp != 1 || x0 % 8 || x1 % 8 || x0 >= x1 || y0 >= y1 || x1 > W || y1 > H) {
     dbg("cabecalho invalido");
@@ -351,6 +377,7 @@ static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev) {
   for (uint16_t y = y0; y < y1; y++) {
     if (readExactly(s, screen + (size_t)y * (W / 8) + x0 / 8, rowBytes, 20000) != rowBytes) {
       dbg("corpo incompleto na linha %u", y);
+      ctlSync = false;  // a tela na memória ficou pela metade
       return false;
     }
   }
@@ -360,119 +387,172 @@ static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev) {
     dbg("temperatura %.1f C fora da faixa da parcial: fazendo total", t);
     full = true;
   }
-  displayBegin();
+  if (!displayOn) displayBegin();
+  uint16_t w = x1 - x0, hh = y1 - y0;
   if (full) {
     memset(prev, 0xFF, FRAME_BYTES);  // "antes" = branco, como numa tela recém-ligada
     display.epd2.writeImageToPrevious(prev, 0, 0, W, H);
     display.epd2.writeImage(screen, 0, 0, W, H);
     display.epd2.refresh(false);
-    rtcPartials = 0;
-    rtcSinceFull = 0;
+    markFull();
   } else {
     // Fora do retângulo "antes" == "depois", então só o retângulo muda.
-    display.epd2.writeImageToPrevious(prev, 0, 0, W, H);
-    display.epd2.writeImage(screen, 0, 0, W, H);
-    display.epd2.refresh(x0, y0, x1 - x0, y1 - y0);
+    if (ctlSync) {
+      // Sessão: o controlador já tem a tela anterior nas duas memórias (ele copia "depois" para
+      // "antes" a cada atualização), então basta mandar o retângulo novo.
+      display.epd2.writeImagePart(screen, x0, y0, W, H, x0, y0, w, hh);
+    } else {
+      display.epd2.writeImageToPrevious(prev, 0, 0, W, H);
+      display.epd2.writeImage(screen, 0, 0, W, H);
+    }
+    if (window) display.epd2.refreshWindow(x0, y0, w, hh);
+    else display.epd2.refresh(x0, y0, w, hh);
     rtcPartials++;
   }
-  displayEnd();
-  saveScreen(screen);
-  dbg("desenhado %s (%u,%u)-(%u,%u)", full ? "total" : "parcial", x0, y0, x1, y1);
+  if (keep) {
+    display.epd2.powerOffKeepRam();
+    ctlSync = true;
+  } else {
+    displayEnd();
+    saveScreen(screen);
+  }
+  dbg("desenhado %s%s (%u,%u)-(%u,%u)", full ? "total" : "parcial", window && !full ? " (janela)" : "", x0, y0, x1, y1);
   return true;
 }
 
-// ---------- Animação local (teste de atualizações parciais) ----------
-// O servidor pede com o cabeçalho X-Anim: "bolinha,segundos,intervalo_ms,total_a_cada[,janela]".
-// janela=1: a parcial só atinge o retângulo da bolinha; 0: o controlador passa pela tela toda.
-// A placa anima sozinha (sem rede) por alguns segundos e mede quanto cada quadro leva.
-
-static void drawDisc(uint8_t* buf, int cx, int cy, int r, bool white) {
-  for (int y = max(0, cy - r); y <= min(H - 1, cy + r); y++) {
-    for (int x = max(0, cx - r); x <= min(W - 1, cx + r); x++) {
-      if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
-      uint8_t& b = buf[(size_t)y * (W / 8) + x / 8];
-      uint8_t bit = 0x80 >> (x % 8);
-      b = white ? (b | bit) : (b & ~bit);
-    }
-  }
+// ---------- Conversa com o servidor ----------
+// USB: não há um fio que diga "cabo ligado" nesta placa, então a placa estima:
+// computador conectado (a USB recebe um sinal a cada 1 ms) ou bateria acima de 4,15 V
+// (o carregador segura a bateria em ~4,2 V). Um carregador de tomada com a bateria já
+// cheia e descansada pode não ser percebido.
+static bool usbHost() {
+  uint32_t a = USB_SERIAL_JTAG.fram_num.sof_frame_index;
+  delay(3);
+  return USB_SERIAL_JTAG.fram_num.sof_frame_index != a;
 }
 
-static void runAnimation(const String& spec, uint8_t* screen) {
-  char kind[16] = "";
-  unsigned seconds = 0, intervalMs = 500, fullEvery = 10, window = 0;
-  sscanf(spec.c_str(), "%15[^,],%u,%u,%u,%u", kind, &seconds, &intervalMs, &fullEvery, &window);
-  if (strcmp(kind, "bolinha") != 0 || seconds == 0) return;
-  seconds = min(seconds, 120u);  // nunca mais que 2 min seguidos
-  if (fullEvery < 1) fullEvery = 1;
-  float t = temperatureRead();
-  if (t < PARTIAL_MIN_C || t > PARTIAL_MAX_C) {
-    dbg("animacao cancelada: temperatura %.1f C fora da faixa da parcial", t);
-    return;
+static bool usbPowered(uint32_t batMv) {
+  return usbHost() || batMv >= 4150;
+}
+
+struct Resp {
+  int code = 0;
+  uint32_t sleepS = 300;
+  long sessMs = -1;  // -1: sem cabeçalho X-Sessao
+  String ota;
+};
+
+static WiFiClientSecure secureClient;
+static WiFiClient plainClient;
+static HTTPClient http;
+
+// Uma consulta ao servidor. frame = id da tela que está aparecendo (atualizado aqui).
+// Devolve false se a rede/servidor falhou ou a resposta veio quebrada.
+static bool requestDisplay(int btn, bool inSession, bool usb, uint32_t batMv, uint8_t* screen, uint8_t* prev,
+                           char* frame, size_t frameLen, bool keep, Resp& r) {
+  String url = serverUrl + "/api/display?fw=" + FW + "&bat=" + String(batMv) + "&rssi=" + String(WiFi.RSSI()) +
+               "&btn=" + String(btn) + "&partials=" + String(rtcPartials) +
+               "&since_full=" + String(sinceFullNow()) + "&temp=" + String(temperatureRead(), 1) +
+               "&usb=" + String(usb ? 1 : 0) + "&sessao=" + String(inSession ? 1 : 0);
+  bool https = serverUrl.startsWith("https");
+  if (https) secureClient.setInsecure();  // simplificação: não valida o certificado do servidor
+  http.setReuse(true);  // na sessão, reaproveita a conexão (sem refazer o TLS a cada 0,5 s)
+  http.setTimeout(inSession ? 15000 : 60000);  // o Render grátis pode levar ~1 min para acordar
+  http.setConnectTimeout(inSession ? 15000 : 60000);
+  if (!http.begin(https ? (WiFiClient&)secureClient : plainClient, url)) return false;
+  const char* keys[] = {"X-Sleep", "X-Frame", "X-OTA", "X-Sessao"};
+  http.collectHeaders(keys, 4);
+  http.addHeader("X-Token", deviceToken);
+  http.addHeader("X-Device", WiFi.macAddress());
+  http.addHeader("X-Frame", frame);
+  r.code = http.GET();
+  if (!inSession || r.code != 204) dbg("GET %s -> %d", url.c_str(), r.code);
+
+  r.sleepS = http.header("X-Sleep").toInt();
+  if (r.sleepS < 60 || r.sleepS > 3600) r.sleepS = 300;
+  r.ota = http.header("X-OTA");
+  r.sessMs = http.hasHeader("X-Sessao") ? http.header("X-Sessao").toInt() : -1;
+
+  if (r.code == 200) {
+    String newId = http.header("X-Frame");
+    bool ok = applyUpdate(http.getStreamPtr(), screen, prev, keep);
+    if (!ok) {
+      frame[0] = 0;  // na dúvida, pede tela inteira na próxima
+      http.end();
+      return false;
+    }
+    strlcpy(frame, newId.c_str(), frameLen);
+    http.end();
+    return true;
   }
+  http.end();
+  return r.code == 204;
+}
 
-  const int R = 18;
-  float x = W / 3, y = H / 3, vx = 41, vy = 27;  // pixels por quadro
-  int px = -1, py = -1;
-  unsigned partials = 0, frame = 0;
+// ---------- Sessão: acordada, consultando rápido ----------
+static volatile uint8_t pressedBtn = 0;
+static void IRAM_ATTR onBtn0() { pressedBtn = 1; }
+static void IRAM_ATTR onBtn1() { pressedBtn = 2; }
+static void IRAM_ATTR onBtn2() { pressedBtn = 3; }
 
-  displayBegin();
-  // Controlador recém-ligado: "antes" e "depois" = tela atual
-  display.epd2.writeImageToPrevious(screen, 0, 0, W, H);
-  display.epd2.writeImage(screen, 0, 0, W, H);
+// Devolve os segundos de sono depois que a sessão acaba.
+static uint32_t runSession(uint32_t pollMs, uint8_t* screen, uint8_t* prev, uint32_t batMv, uint32_t sleepS) {
+  char frame[sizeof(rtcFrame)];
+  strlcpy(frame, rtcFrame, sizeof(frame));
+  attachInterrupt(PIN_BTN[0], onBtn0, FALLING);
+  attachInterrupt(PIN_BTN[1], onBtn1, FALLING);
+  attachInterrupt(PIN_BTN[2], onBtn2, FALLING);
+  pressedBtn = 0;
+  bool usb = usbPowered(batMv);
+  uint32_t lastBat = millis(), started = millis();
+  unsigned fails = 0, polls = 0;
+  dbg("sessao aberta: consultando a cada %lu ms", pollMs);
 
-  uint32_t end = millis() + seconds * 1000UL;
-  while (millis() < end) {
+  while (true) {
     uint32_t t0 = millis();
-    if (px >= 0) drawDisc(screen, px, py, R, false);  // apaga a bolinha anterior (fundo preto)
-    x += vx;
-    y += vy;
-    if (x < R || x > W - 1 - R) { vx = -vx; x += 2 * vx; }
-    if (y < R || y > H - 1 - R) { vy = -vy; y += 2 * vy; }
-    int cx = (int)x, cy = (int)y;
-    drawDisc(screen, cx, cy, R, true);
-
-    // Retângulo que junta a bolinha antiga e a nova, alinhado a 8 pixels
-    int x0 = cx - R, x1 = cx + R + 1, y0 = cy - R, y1 = cy + R + 1;
-    if (px >= 0) {
-      x0 = min(x0, px - R); x1 = max(x1, px + R + 1);
-      y0 = min(y0, py - R); y1 = max(y1, py + R + 1);
+    int btn = pressedBtn;
+    pressedBtn = 0;
+    if (millis() - lastBat > 30000) {
+      batMv = readBatteryMv();
+      usb = usbPowered(batMv);
+      lastBat = millis();
     }
-    x0 = max(0, x0) & ~7;
-    x1 = min(W, (x1 + 7) & ~7);
-    y0 = max(0, y0);
-    y1 = min(H, y1);
+    if (WiFi.status() != WL_CONNECTED && !connectWifi()) break;
 
-    bool full = partials >= fullEvery;
-    if (full) {
-      display.epd2.writeImage(screen, 0, 0, W, H);
-      display.epd2.refresh(false);
-      partials = 0;
-    } else {
-      display.epd2.writeImagePart(screen, x0, y0, W, H, x0, y0, x1 - x0, y1 - y0);
-      if (window) display.epd2.refreshWindow(x0, y0, x1 - x0, y1 - y0);
-      else display.epd2.refresh(x0, y0, x1 - x0, y1 - y0);
-      partials++;
+    Resp r;
+    bool ok = requestDisplay(btn, true, usb, batMv, screen, prev, frame, sizeof(frame), true, r);
+    polls++;
+    if (!ok) {
+      if (++fails >= 20) {  // ~20 falhas seguidas: desiste e volta a dormir
+        dbg("sessao: servidor nao responde, encerrando");
+        break;
+      }
+      if (btn) pressedBtn = btn;  // tenta mandar o botão de novo
+      delay(1000);
+      continue;
     }
+    fails = 0;
+    sleepS = r.sleepS;
+    if (r.sessMs <= 0) break;  // o servidor encerrou a sessão
+    pollMs = constrain((uint32_t)r.sessMs, 200u, 10000u);
     uint32_t dt = millis() - t0;
-    dbg("quadro %u: %s em %lu ms", frame++, full ? "TOTAL" : (window ? "parcial (janela)" : "parcial (tela toda)"), dt);
-    if (dt < intervalMs) delay(intervalMs - dt);
-    px = cx;
-    py = cy;
+    if (dt < pollMs) delay(pollMs - dt);
   }
 
-  // Termina com uma total para limpar qualquer fantasma
-  display.epd2.writeImage(screen, 0, 0, W, H);
-  display.epd2.refresh(false);
-  displayEnd();
-  saveScreen(screen);
-  rtcFrame[0] = 0;  // a tela mudou sem o servidor saber: pede a inteira na próxima
-  rtcPartials = 0;
-  rtcSinceFull = 0;
+  for (int i = 0; i < 3; i++) detachInterrupt(PIN_BTN[i]);
+  if (displayOn) {
+    displayEnd();
+    saveScreen(screen);  // salva na flash só no fim (poupa a memória flash)
+  }
+  strlcpy(rtcFrame, frame, sizeof(rtcFrame));
+  dbg("sessao encerrada depois de %lu s e %u consultas", (millis() - started) / 1000, polls);
+  return sleepS;
 }
 
 // ---------- Ciclo principal ----------
 static uint32_t cycle(int btn) {
   uint32_t batMv = readBatteryMv();
+  bool usb = usbPowered(batMv);
   if (!connectWifi()) {
     rtcFails++;
     if (rtcFails == 3) showMessage("Sem Wi-Fi", "Nao consegui conectar na rede salva.\nVou continuar tentando.\nPara trocar a rede: segure um botao por 5 s.");
@@ -485,84 +565,41 @@ static uint32_t cycle(int btn) {
   uint8_t* prev = screen + FRAME_BYTES;
   if (!loadScreen(screen)) rtcFrame[0] = 0;  // sem a tela guardada, o servidor manda a inteira
 
-  String url = serverUrl + "/api/display?fw=" + FW + "&bat=" + String(batMv) + "&rssi=" + String(WiFi.RSSI()) +
-               "&btn=" + String(btn) + "&partials=" + String(rtcPartials) +
-               "&since_full=" + String(rtcSinceFull) + "&temp=" + String(temperatureRead(), 1);
-  WiFiClientSecure secure;
-  WiFiClient plain;
-  bool https = serverUrl.startsWith("https");
-  if (https) secure.setInsecure();  // simplificação: não valida o certificado do servidor
-  HTTPClient http;
-  http.setTimeout(60000);         // o Render grátis pode levar ~1 min para acordar
-  http.setConnectTimeout(60000);
-  if (!http.begin(https ? (WiFiClient&)secure : plain, url)) {
+  Resp r;
+  bool ok = requestDisplay(btn, false, usb, batMv, screen, prev, rtcFrame, sizeof(rtcFrame), false, r);
+  if (!ok) {
     free(screen);
-    return 300;
-  }
-  const char* keys[] = {"X-Sleep", "X-Frame", "X-OTA", "X-Anim"};
-  http.collectHeaders(keys, 4);
-  http.addHeader("X-Token", deviceToken);
-  http.addHeader("X-Device", WiFi.macAddress());
-  http.addHeader("X-Frame", rtcFrame);
-  int code = http.GET();
-  dbg("GET %s -> %d", url.c_str(), code);
-
-  uint32_t sleepS = http.header("X-Sleep").toInt();
-  if (sleepS < 60 || sleepS > 3600) sleepS = 300;
-  String ota = http.header("X-OTA");
-  String anim = http.header("X-Anim");
-
-  if (code == 200) {
-    rtcFails = 0;
-    String newId = http.header("X-Frame");
-    bool ok = applyUpdate(http.getStreamPtr(), screen, prev);
-    http.end();
-    if (!ok) {
-      rtcFrame[0] = 0;  // na dúvida, pede tela inteira na próxima
-      free(screen);
-      return 120;
-    }
-    strlcpy(rtcFrame, newId.c_str(), sizeof(rtcFrame));
-  } else if (code == 204) {
-    rtcFails = 0;
-    http.end();
-  } else {
-    http.end();
-    free(screen);
+    if (r.code == 200) return 120;  // resposta quebrada: tenta logo
     rtcFails++;
     if (rtcFails == 3) {
-      String msg = "O servidor respondeu " + String(code) + ".\n" + serverUrl +
-                   (code == 401 ? "\nToken errado? Segure um botao por 5 s para corrigir." : "\nVou continuar tentando.");
+      String msg = "O servidor respondeu " + String(r.code) + ".\n" + serverUrl +
+                   (r.code == 401 ? "\nToken errado? Segure um botao por 5 s para corrigir." : "\nVou continuar tentando.");
       showMessage("Servidor com problema", msg);
     }
     return min(60UL << min((int)rtcFails, 5), 1800UL);
   }
+  rtcFails = 0;
+  uint32_t sleepS = r.sleepS;
 
-  if (anim.length()) {
-    WiFi.disconnect(true);  // a animação roda só na placa; o Wi-Fi desligado economiza bateria
-    WiFi.mode(WIFI_OFF);
-    runAnimation(anim, screen);
-  }
+  if (r.sessMs > 0) sleepS = runSession(r.sessMs, screen, prev, batMv, sleepS);
   free(screen);
 
 #ifdef ENABLE_OTA
   // Atualização pelo Wi-Fi DESLIGADA por padrão: a conexão ainda não valida o certificado
   // do servidor, então alguém na mesma rede poderia mandar um firmware falso. Gravar pelo
   // USB (página do GitHub Pages) é o caminho seguro até isso ser resolvido.
-  if (ota.length() && rtcOtaFails < 3) {
-    dbg("atualizando firmware: %s", ota.c_str());
+  if (r.ota.length() && rtcOtaFails < 3 && WiFi.status() == WL_CONNECTED) {
+    dbg("atualizando firmware: %s", r.ota.c_str());
     WiFiClientSecure otaClient;
     otaClient.setInsecure();
     httpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     httpUpdate.rebootOnUpdate(true);
-    t_httpUpdate_return r = httpUpdate.update(otaClient, ota);
-    if (r != HTTP_UPDATE_OK) {
+    t_httpUpdate_return u = httpUpdate.update(otaClient, r.ota);
+    if (u != HTTP_UPDATE_OK) {
       rtcOtaFails++;
       dbg("OTA falhou: %s", httpUpdate.getLastErrorString().c_str());
     }
   }
-#else
-  (void)ota;
 #endif
   return sleepS;
 }
