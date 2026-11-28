@@ -20,7 +20,7 @@ A placa acorda, faz **uma** requisição e volta a dormir.
 
 **204**: nada mudou. Cabeçalhos `X-Sleep` (segundos até a próxima consulta, 60 a 3600) e talvez `X-OTA` (URL de firmware novo; o firmware atual ignora, OTA está desligado).
 
-**Opcional, nas duas respostas:** `X-Anim: bolinha,segundos,intervalo_ms,total_a_cada[,janela]` pede um teste de parciais que a placa roda sozinha, com o Wi-Fi desligado: uma bolinha branca em fundo preto que anda a cada `intervalo_ms`. O tempo de cada quadro sai no log serial. Com `janela=1` a parcial só atinge o retângulo da bolinha (janela parcial do controlador); com 0 o controlador passa pela tela toda. Faz uma total a cada `total_a_cada` quadros e outra no fim. O máximo é 120 s, e não roda fora de 5 a 40 °C. O servidor só manda isso quando um botão foi apertado.
+**Sessão (controle ao vivo pelo celular):** a placa manda `usb=1` quando acha que está no USB e `sessao=1` enquanto está em sessão. Se a resposta trouxer `X-Sessao: N` com N > 0, a placa não dorme: fica com o Wi-Fi ligado e consulta de novo a cada N ms, até receber `X-Sessao: 0` (ou nenhum `X-Sessao`). Aí volta a dormir por `X-Sleep`. Na sessão, a tela só é salva na flash no fim.
 
 **200**: cabeçalhos `X-Sleep`, `X-Frame` (id da tela nova; a placa devolve na próxima vez), `X-OTA` opcional,
 e o corpo **V1**:
@@ -29,7 +29,7 @@ e o corpo **V1**:
 |---|---|
 | 0–1 | `"EI"` |
 | 2 | versão do protocolo = 1 |
-| 3 | flags: bit 0 = **total** (1) ou parcial (0) |
+| 3 | flags: bit 0 = **total** (1) ou parcial (0); bit 1 = parcial só dentro do retângulo (janela do controlador) |
 | 4 | bits por pixel = 1 (reservado para a V2) |
 | 5 | reservado (0) |
 | 6–7, 8–9 | canto 1: `x0`, `y0` (uint16 little-endian) |
