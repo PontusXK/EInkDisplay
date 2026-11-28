@@ -12,7 +12,7 @@ A placa acorda, faz **uma** requisição e volta a dormir.
 | `X-Device` | MAC da placa |
 | `X-Frame` | id da tela que a placa tem guardada (vazio após ligar) |
 
-`btn`: 0 acordou pelo timer, 1 próxima tela, 2 tela anterior, 3 forçar atualização total.
+`btn`: 0 acordou pelo timer, 1 buscar agora, 2 próximo modo, 3 forçar atualização total.
 `partials`: quantas atualizações parciais desde a última total.
 `since_full`: segundos (aprox.) desde a última total. `temp`: temperatura aproximada medida no chip ESP32.
 

@@ -33,9 +33,9 @@ Protocolo V1 em [docs/PROTOCOLO.md](docs/PROTOCOLO.md).
 
 | Botão | Ação |
 |---|---|
-| 1 (GPIO2) | próxima tela |
-| 2 (GPIO3) | tela anterior |
-| 3 (GPIO5) | atualização total agora |
+| KEY1 (GPIO2) | busca no servidor agora |
+| KEY2 (GPIO3) | próximo modo (volta ao primeiro depois do último) |
+| KEY3 (GPIO5) | atualização total agora |
 | qualquer um segurado 5 s | reabre a configuração de Wi-Fi/servidor |
 
 A ordem física dos botões ainda precisa ser conferida na placa.
