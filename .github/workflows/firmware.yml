@@ -1,0 +1,76 @@
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+    paths: ["firmware/**", "web/**", ".github/workflows/firmware.yml"]
+  pull_request:
+    paths: ["firmware/**", "web/**", ".github/workflows/firmware.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('firmware/platformio.ini') }}
+      - name: Instalar PlatformIO
+        run: pip install platformio esptool==4.8.1
+      - name: Versão
+        run: echo "FW_VERSION=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+      - name: Compilar
+        run: pio run -d firmware
+      - name: Montar site de gravação
+        run: |
+          B=firmware/.pio/build/painel
+          mkdir -p site
+          esptool.py --chip esp32s3 merge_bin -o site/firmware-factory.bin \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin \
+            0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+            0x10000 $B/firmware.bin
+          cp $B/firmware.bin site/firmware.bin
+          cp web/index.html site/
+          cat > site/manifest.json <<JSON
+          {
+            "name": "Painel e-ink",
+            "version": "$FW_VERSION",
+            "new_install_prompt_erase": true,
+            "builds": [{ "chipFamily": "ESP32-S3", "parts": [{ "path": "firmware-factory.bin", "offset": 0 }] }]
+          }
+          JSON
+          echo "{\"version\": \"$FW_VERSION\", \"file\": \"firmware.bin\"}" > site/version.json
+          ls -la site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.FW_VERSION }}
+          path: site/
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: site/
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
