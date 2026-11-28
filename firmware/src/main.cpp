@@ -357,6 +357,93 @@ static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev) {
   return true;
 }
 
+// ---------- Animação local (teste de atualizações parciais) ----------
+// O servidor pede com o cabeçalho X-Anim: "bolinha,segundos,intervalo_ms,total_a_cada".
+// A placa anima sozinha (sem rede) por alguns segundos e mede quanto cada quadro leva.
+
+static void drawDisc(uint8_t* buf, int cx, int cy, int r, bool white) {
+  for (int y = max(0, cy - r); y <= min(H - 1, cy + r); y++) {
+    for (int x = max(0, cx - r); x <= min(W - 1, cx + r); x++) {
+      if ((x - cx) * (x - cx) + (y - cy) * (y - cy) > r * r) continue;
+      uint8_t& b = buf[(size_t)y * (W / 8) + x / 8];
+      uint8_t bit = 0x80 >> (x % 8);
+      b = white ? (b | bit) : (b & ~bit);
+    }
+  }
+}
+
+static void runAnimation(const String& spec, uint8_t* screen) {
+  char kind[16] = "";
+  unsigned seconds = 0, intervalMs = 500, fullEvery = 10;
+  sscanf(spec.c_str(), "%15[^,],%u,%u,%u", kind, &seconds, &intervalMs, &fullEvery);
+  if (strcmp(kind, "bolinha") != 0 || seconds == 0) return;
+  seconds = min(seconds, 120u);  // nunca mais que 2 min seguidos
+  if (fullEvery < 1) fullEvery = 1;
+  float t = temperatureRead();
+  if (t < PARTIAL_MIN_C || t > PARTIAL_MAX_C) {
+    dbg("animacao cancelada: temperatura %.1f C fora da faixa da parcial", t);
+    return;
+  }
+
+  const int R = 18;
+  float x = W / 3, y = H / 3, vx = 41, vy = 27;  // pixels por quadro
+  int px = -1, py = -1;
+  unsigned partials = 0, frame = 0;
+
+  displayBegin();
+  // Controlador recém-ligado: "antes" e "depois" = tela atual
+  display.epd2.writeImageToPrevious(screen, 0, 0, W, H);
+  display.epd2.writeImage(screen, 0, 0, W, H);
+
+  uint32_t end = millis() + seconds * 1000UL;
+  while (millis() < end) {
+    uint32_t t0 = millis();
+    if (px >= 0) drawDisc(screen, px, py, R, false);  // apaga a bolinha anterior (fundo preto)
+    x += vx;
+    y += vy;
+    if (x < R || x > W - 1 - R) { vx = -vx; x += 2 * vx; }
+    if (y < R || y > H - 1 - R) { vy = -vy; y += 2 * vy; }
+    int cx = (int)x, cy = (int)y;
+    drawDisc(screen, cx, cy, R, true);
+
+    // Retângulo que junta a bolinha antiga e a nova, alinhado a 8 pixels
+    int x0 = cx - R, x1 = cx + R + 1, y0 = cy - R, y1 = cy + R + 1;
+    if (px >= 0) {
+      x0 = min(x0, px - R); x1 = max(x1, px + R + 1);
+      y0 = min(y0, py - R); y1 = max(y1, py + R + 1);
+    }
+    x0 = max(0, x0) & ~7;
+    x1 = min(W, (x1 + 7) & ~7);
+    y0 = max(0, y0);
+    y1 = min(H, y1);
+
+    bool full = partials >= fullEvery;
+    if (full) {
+      display.epd2.writeImage(screen, 0, 0, W, H);
+      display.epd2.refresh(false);
+      partials = 0;
+    } else {
+      display.epd2.writeImagePart(screen, x0, y0, W, H, x0, y0, x1 - x0, y1 - y0);
+      display.epd2.refresh(x0, y0, x1 - x0, y1 - y0);
+      partials++;
+    }
+    uint32_t dt = millis() - t0;
+    dbg("quadro %u: %s em %lu ms", frame++, full ? "TOTAL" : "parcial", dt);
+    if (dt < intervalMs) delay(intervalMs - dt);
+    px = cx;
+    py = cy;
+  }
+
+  // Termina com uma total para limpar qualquer fantasma
+  display.epd2.writeImage(screen, 0, 0, W, H);
+  display.epd2.refresh(false);
+  displayEnd();
+  saveScreen(screen);
+  rtcFrame[0] = 0;  // a tela mudou sem o servidor saber: pede a inteira na próxima
+  rtcPartials = 0;
+  rtcSinceFull = 0;
+}
+
 // ---------- Ciclo principal ----------
 static uint32_t cycle(int btn) {
   uint32_t batMv = readBatteryMv();
@@ -386,8 +473,8 @@ static uint32_t cycle(int btn) {
     free(screen);
     return 300;
   }
-  const char* keys[] = {"X-Sleep", "X-Frame", "X-OTA"};
-  http.collectHeaders(keys, 3);
+  const char* keys[] = {"X-Sleep", "X-Frame", "X-OTA", "X-Anim"};
+  http.collectHeaders(keys, 4);
   http.addHeader("X-Token", deviceToken);
   http.addHeader("X-Device", WiFi.macAddress());
   http.addHeader("X-Frame", rtcFrame);
@@ -397,6 +484,7 @@ static uint32_t cycle(int btn) {
   uint32_t sleepS = http.header("X-Sleep").toInt();
   if (sleepS < 60 || sleepS > 3600) sleepS = 300;
   String ota = http.header("X-OTA");
+  String anim = http.header("X-Anim");
 
   if (code == 200) {
     rtcFails = 0;
@@ -424,6 +512,11 @@ static uint32_t cycle(int btn) {
     return min(60UL << min((int)rtcFails, 5), 1800UL);
   }
 
+  if (anim.length()) {
+    WiFi.disconnect(true);  // a animação roda só na placa; o Wi-Fi desligado economiza bateria
+    WiFi.mode(WIFI_OFF);
+    runAnimation(anim, screen);
+  }
   free(screen);
 
 #ifdef ENABLE_OTA
