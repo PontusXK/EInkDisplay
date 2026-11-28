@@ -71,11 +71,25 @@ class Panel : public GxEPD2_750_GDEY075T7 {
   // Parcial só dentro de uma janela (comandos 0x91/0x90/0x92 do controlador, como no exemplo
   // do fabricante): os pixels fora do retângulo não recebem nenhum pulso. Mesma forma de onda
   // OTP da parcial normal; a biblioteca deixa isso desligado por padrão (usePartialUpdateWindow).
-  void refreshWindow(int16_t x, int16_t y, int16_t w, int16_t h) {
-    if (!_using_partial_mode) _Init_Part();
+  // Chamar depois de writeImagePart (que já deixa o controlador no modo parcial e ligado).
+  // x e w múltiplos de 8, retângulo dentro da tela.
+  void refreshWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    if (!_using_partial_mode || !_power_is_on) return refresh(int16_t(x), int16_t(y), int16_t(w), int16_t(h));
+    uint16_t xe = (x + w - 1) | 7, ye = y + h - 1;
+    x &= 0xFFF8;
     _writeCommand(0x91);  // partial in
-    _setPartialRamArea(x, y, w, h);
-    _Update_Part();
+    _writeCommand(0x90);  // janela: x, x final, y, y final
+    _writeData(x >> 8);
+    _writeData(x & 0xFF);
+    _writeData(xe >> 8);
+    _writeData(xe & 0xFF);
+    _writeData(y >> 8);
+    _writeData(y & 0xFF);
+    _writeData(ye >> 8);
+    _writeData(ye & 0xFF);
+    _writeData(0x01);
+    _writeCommand(0x12);  // display refresh
+    _waitWhileBusy("parcial janela", partial_refresh_time);
     _writeCommand(0x92);  // partial out
   }
 };
