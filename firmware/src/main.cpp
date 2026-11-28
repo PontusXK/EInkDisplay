@@ -114,6 +114,7 @@ RTC_DATA_ATTR char rtcFrame[24] = "";   // id da tela que está aparecendo
 RTC_DATA_ATTR uint16_t rtcPartials = 0;  // parciais desde a última completa
 RTC_DATA_ATTR uint8_t rtcFails = 0;      // falhas seguidas de rede
 RTC_DATA_ATTR uint8_t rtcOtaFails = 0;
+RTC_DATA_ATTR uint32_t rtcLastSleep = 60;  // último sono pedido pelo servidor (s)
 RTC_DATA_ATTR uint32_t rtcSinceFull = 0;  // segundos (aprox.) desde a última total, até o início deste ciclo
 static uint32_t fullBaseMs = 0;            // millis() de quando rtcSinceFull foi zerado neste ciclo
 
@@ -287,6 +288,7 @@ static size_t readExactly(Stream* s, uint8_t* buf, size_t len, uint32_t timeoutM
 
 // seconds = 0: só acorda por botão
 static void deepSleep(uint32_t seconds) {
+  if (seconds) rtcLastSleep = seconds;
   dbg("dormindo %lu s", seconds);
   rtcSinceFull = sinceFullNow() + seconds;
   WiFi.disconnect(true);
@@ -420,6 +422,36 @@ static bool applyUpdate(Stream* s, uint8_t* screen, uint8_t* prev, bool keep) {
   return true;
 }
 
+// ---------- KEY3: atualização total só na placa ----------
+// Redesenha a tela que já está guardada com uma total (limpa o fantasma). Não usa a rede
+// nem muda o conteúdo. keep = true: na sessão, o controlador continua acordado.
+static void localFullRefresh(uint8_t* screen, uint8_t* prev, bool keep) {
+  uint32_t t0 = millis();
+  if (!displayOn) displayBegin();
+  memset(prev, 0xFF, FRAME_BYTES);  // "antes" = branco, como em toda total
+  display.epd2.writeImageToPrevious(prev, 0, 0, W, H);
+  display.epd2.writeImage(screen, 0, 0, W, H);
+  display.epd2.refresh(false);
+  markFull();
+  if (keep) {
+    display.epd2.powerOffKeepRam();
+    ctlSync = true;
+  } else {
+    displayEnd();
+  }
+  dbg("total local (KEY3) em %lu ms", millis() - t0);
+}
+
+// Acordou pelo KEY3: total local e volta a dormir. Devolve false se não há tela guardada.
+static bool key3FromSleep() {
+  uint8_t* screen = (uint8_t*)(psramFound() ? ps_malloc(FRAME_BYTES * 2) : malloc(FRAME_BYTES * 2));
+  if (!screen) return false;
+  bool ok = loadScreen(screen);
+  if (ok) localFullRefresh(screen, screen + FRAME_BYTES, false);
+  free(screen);
+  return ok;
+}
+
 // ---------- Conversa com o servidor ----------
 // USB: não há um fio que diga "cabo ligado" nesta placa, então a placa estima:
 // computador conectado (a USB recebe um sinal a cada 1 ms) ou bateria acima de 4,15 V
@@ -512,6 +544,10 @@ static uint32_t runSession(uint32_t pollMs, uint8_t* screen, uint8_t* prev, uint
     uint32_t t0 = millis();
     int btn = pressedBtn;
     pressedBtn = 0;
+    if (btn == 3) {  // KEY3: total na hora, sem esperar o servidor
+      localFullRefresh(screen, prev, true);
+      btn = 0;
+    }
     if (millis() - lastBat > 30000) {
       batMv = readBatteryMv();
       usb = usbPowered(batMv);
@@ -626,6 +662,8 @@ void setup() {
     rtcOtaFails = 0;
     rtcSinceFull = 0;
   }
+  // KEY3 não precisa do servidor: total com a tela guardada e volta a dormir
+  if (btn == 3 && key3FromSleep()) deepSleep(rtcLastSleep);
   deepSleep(cycle(btn));
 }
 
