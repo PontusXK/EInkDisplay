@@ -20,6 +20,8 @@ A placa acorda, faz **uma** requisição e volta a dormir.
 
 **204**: nada mudou. Cabeçalhos `X-Sleep` (segundos até a próxima consulta, 60 a 3600) e talvez `X-OTA` (URL de firmware novo; o firmware atual ignora, OTA está desligado).
 
+**Opcional, nas duas respostas:** `X-Anim: bolinha,segundos,intervalo_ms,total_a_cada` pede um teste de parciais que a placa roda sozinha, com o Wi-Fi desligado: uma bolinha branca em fundo preto que anda a cada `intervalo_ms`. O tempo de cada quadro sai no log serial. Faz uma total a cada `total_a_cada` quadros e outra no fim. O máximo é 120 s, e não roda fora de 5 a 40 °C. O servidor só manda isso quando um botão foi apertado.
+
 **200**: cabeçalhos `X-Sleep`, `X-Frame` (id da tela nova; a placa devolve na próxima vez), `X-OTA` opcional,
 e o corpo **V1**:
 
