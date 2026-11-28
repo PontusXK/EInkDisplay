@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravar painel e-ink</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+<style>
+  :root { --bg:#fafaf7; --fg:#1d1d1b; --muted:#666; --card:#fff; --line:#ddd; --accent:#1d1d1b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --fg:#eee; --muted:#aaa; --card:#222; --line:#333; --accent:#eee; } }
+  body { background:var(--bg); color:var(--fg); font:16px/1.55 system-ui, sans-serif; margin:0; padding:24px 16px; }
+  main { max-width:640px; margin:auto; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  .muted { color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 20px; margin:18px 0; }
+  ol { padding-left:20px; } li { margin:6px 0; }
+  esp-web-install-button button { font-size:1.05rem; padding:12px 22px; border-radius:8px; border:0; background:var(--accent); color:var(--bg); cursor:pointer; }
+  code { background:var(--line); padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Gravar o firmware do painel</h1>
+  <p class="muted">Versão <span id="ver">…</span>. Use Chrome ou Edge no computador.</p>
+
+  <div class="card">
+    <ol>
+      <li>Ligue a placa no computador pelo cabo USB-C (cabo de dados, não só de carga).</li>
+      <li>Clique no botão abaixo e escolha a porta que aparecer (algo como “USB JTAG/serial” ou “ESP32-S3”).</li>
+      <li>Se não aparecer porta nenhuma: segure o botão <b>BOOT</b> da XIAO, aperte e solte <b>RESET</b>, solte BOOT e tente de novo.</li>
+      <li>Depois de gravar, aperte RESET. A tela vai mostrar o nome e a senha da rede Wi-Fi “Painel-eink” para configurar pelo celular.</li>
+    </ol>
+    <esp-web-install-button manifest="manifest.json">
+      <button slot="activate">Gravar no painel</button>
+      <span slot="unsupported">Este navegador não grava placas. Use Chrome ou Edge no computador.</span>
+      <span slot="not-allowed">Abra esta página por https.</span>
+    </esp-web-install-button>
+  </div>
+
+  <p class="muted">Para atualizar, grave de novo por esta página. Firmware sob GPL-3.0, código em <a href="https://github.com/PontusXK/EInkDisplay">github.com/PontusXK/EInkDisplay</a>.</p>
+</main>
+<script>
+  fetch("version.json").then(r => r.json()).then(v => document.getElementById("ver").textContent = v.version).catch(() => {});
+</script>
+</body>
+</html>
